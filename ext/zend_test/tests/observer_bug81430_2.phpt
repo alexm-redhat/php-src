@@ -3,7 +3,6 @@ Bug #81430 (Attribute instantiation leaves dangling execute_data pointer)
 --EXTENSIONS--
 zend_test
 --INI--
-memory_limit=20M
 zend_test.observer.enabled=1
 zend_test.observer.show_output=1
 zend_test.observer.observe_all=1
@@ -13,7 +12,7 @@ zend_test.observer.observe_all=1
 #[\Attribute]
 class A {
     public function __construct() {
-        array_map("str_repeat", ["\xFF"], [100000000]); // cause a bailout
+        var_dump(new class { public function __debugInfo() { return ''; } }); // cause a bailout
     }
 }
 
@@ -28,7 +27,10 @@ call_user_func([$r->getAttributes(A::class)[0], 'newInstance']);
 <file '%s'>
   <!-- init A::__construct() -->
   <A::__construct>
+    <!-- init class@anonymous::__debugInfo() -->
+    <class@anonymous::__debugInfo>
+    </class@anonymous::__debugInfo>
 
-Fatal error: Allowed memory size of %d bytes exhausted %s in %s on line %d
+Fatal error: __debuginfo() must return an array in %s on line %d
   </A::__construct>
 </file '%s'>
