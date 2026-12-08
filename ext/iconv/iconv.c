@@ -363,7 +363,9 @@ static php_iconv_err_t _php_iconv_appendl(smart_str *d, const char *s, size_t l,
 	if (in_p != NULL) {
 		while (in_left > 0) {
 			out_left = buf_growth;
-			smart_str_alloc(d, out_left, 0);
+			if (UNEXPECTED(smart_str_falloc(d, out_left, 0, /* fallible */ true) == (size_t)-1)) {
+				return PHP_ICONV_ERR_ALLOC;
+			}
 
 			out_p = ZSTR_VAL((d)->s) + ZSTR_LEN((d)->s);
 
@@ -388,7 +390,9 @@ static php_iconv_err_t _php_iconv_appendl(smart_str *d, const char *s, size_t l,
 	} else {
 		for (;;) {
 			out_left = buf_growth;
-			smart_str_alloc(d, out_left, 0);
+			if (UNEXPECTED(smart_str_falloc(d, out_left, 0, /* fallible */ true) == (size_t)-1)) {
+				return PHP_ICONV_ERR_ALLOC;
+			}
 
 			out_p = ZSTR_VAL((d)->s) + ZSTR_LEN((d)->s);
 
@@ -459,65 +463,76 @@ PHP_ICONV_API php_iconv_err_t php_iconv_string(const char *in_p, size_t in_len, 
 	out_left = in_len + 32; /* Avoid realloc() most cases */
 	out_size = 0;
 	bsz = out_left;
+	out_buf = zend_string_falloc(bsz, 0, /* fallible */ true);
+	if (UNEXPECTED(out_buf == NULL)) {
+		iconv_close(cd);
+		return PHP_ICONV_ERR_ALLOC;
+	}
+	out_p = ZSTR_VAL(out_buf);
 
-	zend_try {
-		out_buf = zend_string_alloc(bsz, 0);
-		out_p = ZSTR_VAL(out_buf);
-
-		while (in_left > 0) {
-			result = iconv(cd, (ICONV_CONST char **) &in_p, &in_left, (char **) &out_p, &out_left);
-			out_size = bsz - out_left;
-			if (result == (size_t)(-1)) {
-				if (ignore_ilseq && errno == EILSEQ) {
-					if (in_left <= 1) {
-						result = 0;
-					} else {
-						errno = 0;
-						in_p++;
-						in_left--;
-						continue;
-					}
-				}
-
-				if (errno == E2BIG && in_left > 0) {
-					/* converted string is longer than out buffer */
-					bsz += in_len;
-
-					out_buf = zend_string_extend(out_buf, bsz, 0);
-					out_p = ZSTR_VAL(out_buf);
-					out_p += out_size;
-					out_left = bsz - out_size;
+	while (in_left > 0) {
+		result = iconv(cd, (ICONV_CONST char **) &in_p, &in_left, (char **) &out_p, &out_left);
+		out_size = bsz - out_left;
+		if (result == (size_t)(-1)) {
+			if (ignore_ilseq && errno == EILSEQ) {
+				if (in_left <= 1) {
+					result = 0;
+				} else {
+					errno = 0;
+					in_p++;
+					in_left--;
 					continue;
 				}
 			}
-			break;
-		}
 
-		if (result != (size_t)(-1)) {
-			/* flush the shift-out sequences */
-			for (;;) {
-				result = iconv(cd, NULL, NULL, (char **) &out_p, &out_left);
-				out_size = bsz - out_left;
+			if (errno == E2BIG && in_left > 0) {
+				/* converted string is longer than out buffer */
+				bsz += in_len;
 
-				if (result != (size_t)(-1)) {
-					break;
+				zend_string *grown = zend_string_fextend(out_buf, bsz, 0, /* fallible */ true);
+				if (UNEXPECTED(grown == NULL)) {
+					zend_string_efree(out_buf);
+					iconv_close(cd);
+					return PHP_ICONV_ERR_ALLOC;
 				}
-
-				if (errno == E2BIG) {
-					bsz += 16;
-					out_buf = zend_string_extend(out_buf, bsz, 0);
-					out_p = ZSTR_VAL(out_buf);
-					out_p += out_size;
-					out_left = bsz - out_size;
-				} else {
-					break;
-				}
+				out_buf = grown;
+				out_p = ZSTR_VAL(out_buf);
+				out_p += out_size;
+				out_left = bsz - out_size;
+				continue;
 			}
 		}
-	} zend_catch {
-		iconv_close(cd);
-		zend_bailout();
-	} zend_end_try();
+		break;
+	}
+
+	if (result != (size_t)(-1)) {
+		/* flush the shift-out sequences */
+		for (;;) {
+		   	result = iconv(cd, NULL, NULL, (char **) &out_p, &out_left);
+			out_size = bsz - out_left;
+
+			if (result != (size_t)(-1)) {
+				break;
+			}
+
+			if (errno == E2BIG) {
+				bsz += 16;
+				zend_string *grown = zend_string_fextend(out_buf, bsz, 0, /* fallible */ true);
+				if (UNEXPECTED(grown == NULL)) {
+					zend_string_efree(out_buf);
+					iconv_close(cd);
+					return PHP_ICONV_ERR_ALLOC;
+				}
+				out_buf = grown;
+				out_p = ZSTR_VAL(out_buf);
+				out_p += out_size;
+				out_left = bsz - out_size;
+			} else {
+				break;
+			}
+		}
+	}
+
 
 	iconv_close(cd);
 
@@ -978,7 +993,11 @@ static php_iconv_err_t _php_iconv_mime_encode(smart_str *pretval, const char *fn
 	}
 
 	zend_try {
-		buf = safe_emalloc(1, max_line_len, 5);
+		buf = safe_femalloc(1, max_line_len, 5, /* fallible */ true);
+		if (UNEXPECTED(buf == NULL)) {
+			err = PHP_ICONV_ERR_ALLOC;
+			goto out_try;
+		}
 
 		char_cnt = max_line_len;
 
@@ -1184,7 +1203,7 @@ static php_iconv_err_t _php_iconv_mime_encode(smart_str *pretval, const char *fn
 
 				} break; /* case PHP_ICONV_ENC_SCHEME_QPRINT: */
 			}
-		} while (in_left > 0);
+		} while (in_left > 0 && !ZEND_HAS_OOM());
 
 		smart_str_0(pretval);
 
@@ -2158,7 +2177,7 @@ PHP_FUNCTION(iconv_mime_decode_headers)
 
 	enc_str_tmp = ZSTR_VAL(encoded_str);
 	enc_str_len_tmp = ZSTR_LEN(encoded_str);
-	while (enc_str_len_tmp > 0) {
+	while (enc_str_len_tmp > 0 && !ZEND_HAS_OOM()) {
 		smart_str decoded_header = {0};
 		char *header_name = NULL;
 		size_t header_name_len = 0;
@@ -2567,11 +2586,12 @@ static php_stream_filter_status_t php_iconv_stream_filter_do_filter(
 
 		php_stream_bucket_unlink(bucket);
 
-		if (php_iconv_stream_filter_append_bucket(self, stream, filter,
-				buckets_out, bucket->buf, bucket->buflen, &consumed,
-				php_stream_is_persistent(stream)) != SUCCESS) {
-			php_stream_bucket_delref(bucket);
-			return PSFS_ERR_FATAL;
+		/* The conversion may grow the input several times over. */
+		if (!ZEND_HAS_OOM()
+				&& php_iconv_stream_filter_append_bucket(self, stream, filter,
+					buckets_out, bucket->buf, bucket->buflen, &consumed,
+					php_stream_is_persistent(stream)) != SUCCESS) {
+			goto out_failure;
 		}
 
 		php_stream_bucket_delref(bucket);
@@ -2581,7 +2601,7 @@ static php_stream_filter_status_t php_iconv_stream_filter_do_filter(
 		if (php_iconv_stream_filter_append_bucket(self, stream, filter,
 				buckets_out, NULL, 0, &consumed,
 				php_stream_is_persistent(stream)) != SUCCESS) {
-			return PSFS_ERR_FATAL;
+			goto out_failure;
 		}
 	}
 
@@ -2590,6 +2610,12 @@ static php_stream_filter_status_t php_iconv_stream_filter_do_filter(
 	}
 
 	return PSFS_PASS_ON;
+
+out_failure:
+	if (bucket != NULL) {
+		php_stream_bucket_delref(bucket);
+	}
+	return PSFS_ERR_FATAL;
 }
 /* }}} */
 
